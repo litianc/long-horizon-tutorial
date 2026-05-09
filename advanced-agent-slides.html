@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Issue 驱动的自治 Agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:ital,wght@0,300;0,400;0,500;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+  --bg-deep: #07090f;
+  --bg: #0b0e17;
+  --bg-card: #111827;
+  --bg-card-hover: #1a2332;
+  --fg: #e8e6e3;
+  --fg-muted: #8b95a5;
+  --fg-dim: #4b5563;
+  --accent: #00d4aa;
+  --accent-glow: rgba(0, 212, 170, 0.15);
+  --accent2: #f59e0b;
+  --accent3: #4a9eff;
+  --accent4: #a78bfa;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --border: #1e293b;
+  --mono: 'JetBrains Mono', 'Menlo', monospace;
+  --display: 'Syne', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --body: 'DM Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+html, body {
+  width: 100%; height: 100%;
+  overflow: hidden;
+  background: var(--bg-deep);
+  color: var(--fg);
+  font-family: var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── Background ── */
+.bg-mesh {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(ellipse 80% 60% at 20% 80%, rgba(0,212,170,0.06) 0%, transparent 60%),
+    radial-gradient(ellipse 60% 50% at 80% 20%, rgba(74,158,255,0.05) 0%, transparent 60%),
+    radial-gradient(ellipse 40% 40% at 50% 50%, rgba(167,139,250,0.03) 0%, transparent 50%);
+}
+
+.noise {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 256px 256px;
+}
+
+/* ── Slide Container ── */
+.slides-wrapper {
+  position: relative; z-index: 1;
+  width: 100%; height: 100%;
+  overflow: hidden;
+}
+
+.slide {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; justify-content: center;
+  padding: 6vh 8vw;
+  opacity: 0;
+  transform: translateX(60px);
+  transition: opacity 0.5s cubic-bezier(0.16,1,0.3,1), transform 0.5s cubic-bezier(0.16,1,0.3,1);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.slide.active {
+  opacity: 1; transform: translateX(0);
+  pointer-events: auto;
+}
+.slide.exit-left {
+  opacity: 0; transform: translateX(-60px);
+}
+
+/* ── Progress Bar ── */
+.progress-bar {
+  position: fixed; bottom: 0; left: 0; z-index: 100;
+  height: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent3));
+  transition: width 0.4s cubic-bezier(0.16,1,0.3,1);
+  border-radius: 0 2px 2px 0;
+}
+
+/* ── Navigation ── */
+.nav {
+  position: fixed; bottom: 28px; right: 40px; z-index: 100;
+  display: flex; gap: 12px; align-items: center;
+}
+.nav-btn {
+  width: 40px; height: 40px;
+  border: 1px solid var(--border);
+  background: rgba(11,14,23,0.8);
+  backdrop-filter: blur(8px);
+  border-radius: 10px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: all 0.2s;
+  font-size: 18px;
+}
+.nav-btn:hover { border-color: var(--accent); color: var(--accent); }
+.nav-counter {
+  font-family: var(--mono); font-size: 13px; color: var(--fg-dim);
+  letter-spacing: 0.05em;
+  min-width: 50px; text-align: center;
+}
+
+.slide-number {
+  position: fixed; top: 32px; right: 40px; z-index: 100;
+  font-family: var(--mono); font-size: 12px; color: var(--fg-dim);
+  letter-spacing: 0.1em;
+}
+
+/* ── Typography ── */
+.slide-title {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: clamp(32px, 4.5vw, 56px);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  margin-bottom: 8px;
+}
+.slide-title .accent { color: var(--accent); }
+
+.slide-subtitle {
+  font-size: clamp(16px, 2vw, 22px);
+  color: var(--fg-muted);
+  font-weight: 300;
+  line-height: 1.6;
+  max-width: 680px;
+}
+
+.tag {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 5px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--accent);
+  background: var(--accent-glow);
+  margin-bottom: 20px;
+}
+
+/* ── Cards ── */
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 24px 28px;
+  transition: border-color 0.2s;
+}
+.card:hover { border-color: rgba(0,212,170,0.3); }
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 18px;
+}
+
+/* ── Flow Diagram ── */
+.flow {
+  display: flex; align-items: center; gap: 6px;
+  flex-wrap: wrap;
+}
+.flow-step {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 18px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 14px; font-weight: 500;
+  white-space: nowrap;
+}
+.flow-step .icon { font-size: 18px; }
+.flow-arrow {
+  color: var(--fg-dim); font-size: 20px;
+  flex-shrink: 0;
+}
+
+/* ── State Machine ── */
+.state-track {
+  display: flex; align-items: center; gap: 0;
+  width: 100%; overflow-x: auto;
+  padding: 10px 0;
+}
+.state-node {
+  flex-shrink: 0;
+  padding: 10px 18px;
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 12px; font-weight: 500;
+  border: 1.5px solid;
+  white-space: nowrap;
+  transition: transform 0.2s;
+}
+.state-node:hover { transform: scale(1.05); }
+.state-node.s-yellow { border-color: #f59e0b; color: #f59e0b; background: rgba(245,158,11,0.08); }
+.state-node.s-purple { border-color: #a78bfa; color: #a78bfa; background: rgba(167,139,250,0.08); }
+.state-node.s-teal { border-color: #00d4aa; color: #00d4aa; background: rgba(0,212,170,0.08); }
+.state-node.s-green { border-color: #22c55e; color: #22c55e; background: rgba(34,197,94,0.08); }
+.state-node.s-red { border-color: #ef4444; color: #ef4444; background: rgba(239,68,68,0.08); }
+.state-node.s-gray { border-color: #6b7280; color: #6b7280; background: rgba(107,114,128,0.08); }
+.state-connector {
+  flex-shrink: 0; width: 40px; height: 2px;
+  background: var(--border); position: relative;
+  display: flex; align-items: center; justify-content: center;
+}
+.state-connector::after {
+  content: ''; position: absolute; right: -3px; top: -3px;
+  width: 8px; height: 8px;
+  border-right: 2px solid var(--fg-dim);
+  border-top: 2px solid var(--fg-dim);
+  transform: rotate(45deg);
+}
+
+/* ── Comparison ── */
+.compare {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 24px;
+  align-items: center;
+}
+.compare-col h4 {
+  font-family: var(--mono);
+  font-size: 11px; font-weight: 600;
+  letter-spacing: 0.15em; text-transform: uppercase;
+  color: var(--fg-dim);
+  margin-bottom: 16px;
+}
+.compare-item {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.compare-item.bad { background: rgba(239,68,68,0.06); color: var(--fg-muted); }
+.compare-item.bad .ci-icon { color: var(--danger); }
+.compare-item.good { background: rgba(0,212,170,0.06); color: var(--fg-muted); }
+.compare-item.good .ci-icon { color: var(--accent); }
+.compare-divider {
+  width: 1px; height: 200px;
+  background: linear-gradient(to bottom, transparent, var(--border), transparent);
+}
+
+/* ── Code Block ── */
+.code-block {
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.7;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 20px 24px;
+  overflow-x: auto;
+  color: var(--fg-muted);
+}
+.code-block .cm { color: var(--fg-dim); }
+.code-block .kw { color: var(--accent3); }
+.code-block .str { color: var(--accent); }
+.code-block .fn { color: var(--accent2); }
+
+/* ── Issue Example ── */
+.issue-box {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-card);
+}
+.issue-header {
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(0,0,0,0.2);
+}
+.issue-label {
+  font-family: var(--mono);
+  font-size: 10px; font-weight: 600;
+  padding: 3px 10px; border-radius: 20px;
+  letter-spacing: 0.05em;
+}
+.issue-label.bug { background: rgba(239,68,68,0.15); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); }
+.issue-label.pending { background: rgba(245,158,11,0.15); color: #f59e0b; border: 1px solid rgba(245,158,11,0.3); }
+.issue-label.feature { background: rgba(74,158,255,0.15); color: #4a9eff; border: 1px solid rgba(74,158,255,0.3); }
+.issue-body { padding: 16px 20px; font-size: 13px; line-height: 1.7; color: var(--fg-muted); }
+.issue-body strong { color: var(--fg); font-weight: 500; }
+.issue-body code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: rgba(0,0,0,0.3);
+  padding: 2px 6px; border-radius: 4px;
+  color: var(--accent);
+}
+
+/* ── Quickstart Steps ── */
+.steps {
+  display: flex; flex-direction: column; gap: 14px;
+}
+.step {
+  display: flex; align-items: flex-start; gap: 16px;
+  padding: 18px 22px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  transition: border-color 0.2s;
+}
+.step:hover { border-color: rgba(0,212,170,0.3); }
+.step-num {
+  flex-shrink: 0;
+  width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--display);
+  font-weight: 800; font-size: 14px;
+  color: var(--bg);
+  background: var(--accent);
+  border-radius: 8px;
+}
+.step-content h4 {
+  font-size: 14px; font-weight: 600;
+  margin-bottom: 4px;
+}
+.step-content p {
+  font-size: 13px; color: var(--fg-muted);
+  line-height: 1.5;
+}
+.step-content code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: rgba(0,0,0,0.3);
+  padding: 2px 6px; border-radius: 4px;
+  color: var(--accent);
+}
+
+/* ── Extensions Grid ── */
+.ext-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;
+}
+.ext-card {
+  padding: 18px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-align: center;
+}
+.ext-card .ext-icon { font-size: 28px; margin-bottom: 8px; }
+.ext-card h4 { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.ext-card p { font-size: 12px; color: var(--fg-dim); line-height: 1.5; }
+
+/* ── Utilities ── */
+.mt-12 { margin-top: 12px; }
+.mt-20 { margin-top: 20px; }
+.mt-28 { margin-top: 28px; }
+.mt-36 { margin-top: 36px; }
+.mt-44 { margin-top: 44px; }
+.gap-16 { gap: 16px; }
+.text-sm { font-size: 14px; }
+.text-muted { color: var(--fg-muted); }
+.font-mono { font-family: var(--mono); }
+.flex { display: flex; }
+.flex-col { flex-direction: column; }
+.items-center { align-items: center; }
+.gap-8 { gap: 8px; }
+.gap-12 { gap: 12px; }
+
+/* ── Slide-specific ── */
+
+/* Slide 1 */
+.hero-value {
+  font-family: var(--display);
+  font-size: clamp(14px, 1.6vw, 18px);
+  font-weight: 400;
+  color: var(--fg);
+  margin-top: 32px;
+  padding: 16px 24px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  max-width: 560px;
+  line-height: 1.6;
+}
+.hero-flow {
+  display: flex; align-items: center; gap: 16px;
+  margin-top: 36px;
+}
+.hero-flow-node {
+  padding: 14px 24px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 15px; font-weight: 500;
+  transition: all 0.3s;
+}
+.hero-flow-node.highlight {
+  border-color: var(--accent);
+  box-shadow: 0 0 20px rgba(0,212,170,0.1);
+  color: var(--accent);
+}
+.hero-flow-arrow {
+  font-size: 24px; color: var(--fg-dim);
+}
+
+/* Slide 2 */
+.arch-three {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px;
+  margin-top: 20px;
+}
+.arch-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 24px;
+  position: relative;
+  overflow: hidden;
+}
+.arch-card::before {
+  content: '';
+  position: absolute; top: 0; left: 0; right: 0; height: 3px;
+}
+.arch-card.monitor::before { background: linear-gradient(90deg, #f59e0b, #f59e0b88); }
+.arch-card.processor::before { background: linear-gradient(90deg, #a78bfa, #a78bfa88); }
+.arch-card.agent::before { background: linear-gradient(90deg, #00d4aa, #00d4aa88); }
+.arch-card h3 {
+  font-family: var(--mono);
+  font-size: 13px; font-weight: 600;
+  letter-spacing: 0.1em; text-transform: uppercase;
+  margin-bottom: 12px;
+}
+.arch-card.monitor h3 { color: #f59e0b; }
+.arch-card.processor h3 { color: #a78bfa; }
+.arch-card.agent h3 { color: #00d4aa; }
+.arch-card ul {
+  list-style: none;
+  font-size: 14px; color: var(--fg-muted);
+  line-height: 2;
+}
+.arch-card li::before {
+  content: '›'; margin-right: 8px; color: var(--fg-dim);
+  font-weight: 700;
+}
+
+/* Slide 5 */
+.pipeline {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 8px 24px;
+  align-items: start;
+  margin-top: 20px;
+}
+.pipeline-stage {
+  font-family: var(--mono);
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 8px 14px;
+  border-radius: 8px;
+  text-align: center;
+  border: 1px solid;
+}
+.pipeline-desc {
+  font-size: 14px; color: var(--fg-muted);
+  line-height: 1.6;
+  padding: 6px 0;
+}
+
+/* ── Keyboard hint ── */
+.kbd-hint {
+  position: fixed; bottom: 32px; left: 40px; z-index: 100;
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--fg-dim);
+  opacity: 0.6;
+}
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; height: 22px; padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--fg-muted);
+  background: rgba(0,0,0,0.2);
+}
+
+/* ── Responsive ── */
+@media (max-width: 900px) {
+  .slide { padding: 5vh 6vw; }
+  .compare { grid-template-columns: 1fr; gap: 16px; }
+  .compare-divider { display: none; }
+  .arch-three { grid-template-columns: 1fr; }
+  .ext-grid { grid-template-columns: 1fr 1fr; }
+  .pipeline { grid-template-columns: 1fr; gap: 4px; }
+  .hero-flow { flex-wrap: wrap; }
+}
+</style>
+</head>
+<body>
+
+<div class="bg-mesh"></div>
+<div class="noise"></div>
+
+<div class="progress-bar" id="progressBar"></div>
+
+<div class="slide-number" id="slideNumber">01 / 06</div>
+
+<div class="kbd-hint">
+  <span class="kbd">←</span><span class="kbd">→</span> 翻页
+</div>
+
+<nav class="nav">
+  <button class="nav-btn" onclick="prev()" aria-label="上一页">←</button>
+  <span class="nav-counter" id="navCounter">1 / 6</span>
+  <button class="nav-btn" onclick="next()" aria-label="下一页">→</button>
+</nav>
+
+<div class="slides-wrapper" id="slidesWrapper">
+
+  <!-- ═══════════ SLIDE 1: 封面 ═══════════ -->
+  <div class="slide active" id="s1">
+    <div class="tag">Advanced Tutorial</div>
+    <h1 class="slide-title">Issue 驱动的<br><span class="accent">自治 Agent</span></h1>
+    <div class="hero-value">
+      提交 Issue → Agent 自动发现 → 实现修复 → 跑测试 → 提交 PR → 等人 Review
+    </div>
+    <div class="hero-flow">
+      <div class="hero-flow-node">用户提交 Issue</div>
+      <div class="hero-flow-arrow">→</div>
+      <div class="hero-flow-node highlight">Agent 自动处理</div>
+      <div class="hero-flow-arrow">→</div>
+      <div class="hero-flow-node">PR 等人 Review</div>
+    </div>
+    <p class="slide-subtitle mt-28">基于基础教程的双智能体 Harness，向前迈一步：<br>让 Agent 自主运转一个完整的开发流水线。</p>
+  </div>
+
+  <!-- ═══════════ SLIDE 2: 解决什么问题 ═══════════ -->
+  <div class="slide" id="s2">
+    <div class="tag">Why</div>
+    <h1 class="slide-title">解决什么<span class="accent">问题</span>？</h1>
+    <div class="compare mt-36">
+      <div class="compare-col">
+        <h4>Before — 手动模式</h4>
+        <div class="compare-item bad"><span class="ci-icon">✗</span><span>人工盯 Issue 列表，逐个判断优先级</span></div>
+        <div class="compare-item bad"><span class="ci-icon">✗</span><span>手动分配任务给开发者</span></div>
+        <div class="compare-item bad"><span class="ci-icon">✗</span><span>开发者手动修复、手动跑测试</span></div>
+        <div class="compare-item bad"><span class="ci-icon">✗</span><span>手动创建 PR、通知 Reviewer</span></div>
+      </div>
+      <div class="compare-divider"></div>
+      <div class="compare-col">
+        <h4>After — Agent 自动化</h4>
+        <div class="compare-item good"><span class="ci-icon">✓</span><span>Agent 轮询 GitHub，自动发现新 Issue</span></div>
+        <div class="compare-item good"><span class="ci-icon">✓</span><span>自动创建独立分支，隔离开发</span></div>
+        <div class="compare-item good"><span class="ci-icon">✓</span><span>Agent 阅读 Issue → 实现修复 → 跑测试</span></div>
+        <div class="compare-item good"><span class="ci-icon">✓</span><span>自动创建 PR + 通知，人只做 Review</span></div>
+      </div>
+    </div>
+    <p class="slide-subtitle mt-28" style="max-width:unset;">
+      核心转变：<strong style="color:var(--accent);">人只做决策（Review），不做执行</strong>。
+    </p>
+  </div>
+
+  <!-- ═══════════ SLIDE 3: 整体架构 ═══════════ -->
+  <div class="slide" id="s3">
+    <div class="tag">Architecture</div>
+    <h1 class="slide-title">整体<span class="accent">架构</span></h1>
+
+    <div class="arch-three">
+      <div class="arch-card monitor">
+        <h3>Monitor 监控</h3>
+        <ul>
+          <li>轮询 GitHub Issues</li>
+          <li>发现 <code style="font-family:var(--mono);font-size:12px;color:#f59e0b;">claude-pending</code> 标签</li>
+          <li>标记为 in-progress</li>
+          <li>调用 Processor 处理</li>
+        </ul>
+      </div>
+      <div class="arch-card processor">
+        <h3>Processor 处理</h3>
+        <ul>
+          <li>读取 Issue 详情</li>
+          <li>创建独立分支</li>
+          <li>调用 Agent 实现修复</li>
+          <li>跑测试 + 创建 PR</li>
+        </ul>
+      </div>
+      <div class="arch-card agent">
+        <h3>Agent 执行</h3>
+        <ul>
+          <li>理解 Issue 问题描述</li>
+          <li>定位根因 / 设计方案</li>
+          <li>编写代码实现</li>
+          <li>验证功能正常运行</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="mt-28">
+      <p style="font-family:var(--mono);font-size:11px;color:var(--fg-dim);letter-spacing:0.12em;text-transform:uppercase;margin-bottom:14px;">Label 状态机</p>
+      <div class="state-track">
+        <div class="state-node s-yellow">claude-pending</div>
+        <div class="state-connector"></div>
+        <div class="state-node s-purple">claude-in-progress</div>
+        <div class="state-connector"></div>
+        <div class="state-node s-teal">claude-testing</div>
+        <div class="state-connector"></div>
+        <div class="state-node s-green">claude-ready-for-review</div>
+        <div style="width:20px"></div>
+        <div class="state-node s-red" style="font-size:11px;">claude-failed</div>
+        <div style="width:8px;color:var(--fg-dim);font-size:12px;">/</div>
+        <div class="state-node s-gray" style="font-size:11px;">claude-skipped</div>
+      </div>
+    </div>
+
+    <p class="text-sm text-muted mt-20">
+      <strong style="color:var(--fg);">分支策略</strong>：每个 Issue 对应独立分支 <code style="font-family:var(--mono);font-size:12px;color:var(--accent);">fix/issue-{N}-{描述}</code>，互不干扰。
+    </p>
+  </div>
+
+  <!-- ═══════════ SLIDE 4: Issue 模板设计 ═══════════ -->
+  <div class="slide" id="s4">
+    <div class="tag">Issue Templates</div>
+    <h1 class="slide-title">Issue <span class="accent">模板</span>设计</h1>
+    <p class="slide-subtitle mt-12">Agent 需要结构化信息才能准确理解问题。模板确保每个 Issue 都包含足够信息。</p>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:28px;">
+      <div class="issue-box">
+        <div class="issue-header">
+          <span class="issue-label bug">bug</span>
+          <span class="issue-label pending">claude-pending</span>
+          <span style="font-size:13px;color:var(--fg-muted);">Bug 报告</span>
+        </div>
+        <div class="issue-body">
+          <strong>问题描述</strong>：蛇可以反向移动导致立即死亡<br>
+          <strong>复现步骤</strong>：1. 启动游戏 → 2. 蛇向右时按左箭头 → 3. 撞自己<br>
+          <strong>期望</strong>：忽略反向输入<br>
+          <strong>实际</strong>：蛇直接掉头，游戏结束
+        </div>
+      </div>
+      <div class="issue-box">
+        <div class="issue-header">
+          <span class="issue-label feature">feature</span>
+          <span class="issue-label pending">claude-pending</span>
+          <span style="font-size:13px;color:var(--fg-muted);">功能请求</span>
+        </div>
+        <div class="issue-body">
+          <strong>功能描述</strong>：游戏结束时显示历史最高分<br>
+          <strong>验收标准</strong>：<br>
+          - 游戏结束显示当前分数和历史最高分<br>
+          - 最高分保存在 <code>localStorage</code><br>
+          - 刷新页面后最高分仍保留
+        </div>
+      </div>
+    </div>
+
+    <p class="text-sm text-muted mt-20" style="max-width:unset;">
+      <strong style="color:var(--fg);">关键设计</strong>：模板自动打上 <code style="font-family:var(--mono);font-size:12px;color:var(--accent);">claude-pending</code> 标签 → 触发监控流水线。
+      禁止空白 Issue，确保信息完整。
+    </p>
+  </div>
+
+  <!-- ═══════════ SLIDE 5: 核心流程 ═══════════ -->
+  <div class="slide" id="s5">
+    <div class="tag">Pipeline</div>
+    <h1 class="slide-title">核心<span class="accent">流程</span></h1>
+
+    <div class="pipeline">
+      <div class="pipeline-stage" style="border-color:#f59e0b;color:#f59e0b;">Monitor</div>
+      <div class="pipeline-desc">每 N 分钟轮询 <code style="font-family:var(--mono);font-size:12px;color:var(--accent);">gh issue list --label claude-pending</code>，发现新 Issue 后交给 Processor。</div>
+
+      <div class="pipeline-stage" style="border-color:#a78bfa;color:#a78bfa;">Branch</div>
+      <div class="pipeline-desc">为每个 Issue 创建独立分支 <code style="font-family:var(--mono);font-size:12px;color:var(--accent);">fix/issue-{N}-{slug}</code>，从 main 切出，互不干扰。</div>
+
+      <div class="pipeline-stage" style="border-color:#00d4aa;color:#00d4aa;">Agent</div>
+      <div class="pipeline-desc">Claude Code 阅读 Issue 详情 → 理解问题 → 定位根因 → 实现代码。只改必要文件，不做无关改动。</div>
+
+      <div class="pipeline-stage" style="border-color:#4a9eff;color:#4a9eff;">Test</div>
+      <div class="pipeline-desc">自动运行 <code style="font-family:var(--mono);font-size:12px;color:var(--accent);">npm test</code>。通过则继续，失败则让 Agent 重试（最多 3 次）。</div>
+
+      <div class="pipeline-stage" style="border-color:#22c55e;color:#22c55e;">PR</div>
+      <div class="pipeline-desc">测试通过后推送分支，自动创建 PR 并在 Issue 中评论通知。标签更新为 <code style="font-family:var(--mono);font-size:12px;color:var(--accent);">claude-ready-for-review</code>。</div>
+
+      <div class="pipeline-stage" style="border-color:#ef4444;color:#ef4444;">Fail</div>
+      <div class="pipeline-desc">3 次重试均失败 → 标记 <code style="font-family:var(--mono);font-size:12px;color:var(--accent);">claude-failed</code>，转人工处理。不强行处理超出能力的 Issue。</div>
+    </div>
+  </div>
+
+  <!-- ═══════════ SLIDE 6: 快速启动 ═══════════ -->
+  <div class="slide" id="s6">
+    <div class="tag">Quick Start</div>
+    <h1 class="slide-title">快速启动 + <span class="accent">扩展</span></h1>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start;">
+      <div>
+        <div class="steps">
+          <div class="step">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <h4>创建标签</h4>
+              <p><code>claude-pending</code> <code>claude-in-progress</code> <code>claude-testing</code> <code>claude-ready-for-review</code> <code>claude-failed</code></p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <h4>启动监控</h4>
+              <p><code>tmux new -s agent-monitor -d "bash scripts/monitor.sh"</code></p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-num">3</div>
+            <div class="step-content">
+              <h4>提交 Issue 测试</h4>
+              <p>在 GitHub 填写 Bug 报告模板 → Agent 自动接管 → PR 自动创建</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-block mt-20">
+<span class="cm"># 查看处理统计</span>
+bash scripts/stats.sh
+<span class="cm"># 停止监控</span>
+tmux kill-session -t agent-monitor
+        </div>
+      </div>
+
+      <div>
+        <p style="font-family:var(--mono);font-size:11px;color:var(--fg-dim);letter-spacing:0.12em;text-transform:uppercase;margin-bottom:14px;">扩展能力</p>
+        <div class="ext-grid">
+          <div class="ext-card">
+            <div class="ext-icon">⎇</div>
+            <h4>并行处理</h4>
+            <p>Git Worktree 隔离<br>同时处理多个 Issue</p>
+          </div>
+          <div class="ext-card">
+            <div class="ext-icon">⊘</div>
+            <h4>过滤规则</h4>
+            <p>安全/��据库/模糊 Issue<br>自动跳过转人工</p>
+          </div>
+          <div class="ext-card">
+            <div class="ext-icon">∲</div>
+            <h4>通知机制</h4>
+            <p>GitHub / Slack / 飞书<br>处理完成即时通知</p>
+          </div>
+        </div>
+
+        <div class="mt-20" style="padding:18px;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;">
+          <p style="font-family:var(--mono);font-size:11px;color:var(--fg-dim);letter-spacing:0.1em;margin-bottom:10px;">最终文件结构</p>
+          <div class="code-block" style="margin:0;padding:14px 18px;font-size:12px;line-height:1.8;">
+<span style="color:var(--accent3);">.github/ISSUE_TEMPLATE/</span>
+  bug_report.yml
+  feature_request.yml
+<span style="color:var(--accent3);">scripts/</span>
+  monitor.sh
+  processor.sh
+  stats.sh
+<span style="color:var(--accent3);">.claude/agents/</span>
+  issue-fixer.md</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+const TOTAL = 6;
+let current = 1;
+
+function goTo(n) {
+  if (n < 1 || n > TOTAL || n === current) return;
+  const oldSlide = document.getElementById('s' + current);
+  const newSlide = document.getElementById('s' + n);
+  const goingForward = n > current;
+
+  oldSlide.classList.remove('active');
+  oldSlide.style.transform = goingForward ? 'translateX(-60px)' : 'translateX(60px)';
+  oldSlide.style.opacity = '0';
+
+  newSlide.style.transform = goingForward ? 'translateX(60px)' : 'translateX(-60px)';
+  newSlide.style.opacity = '0';
+  // force reflow
+  void newSlide.offsetWidth;
+  newSlide.classList.add('active');
+
+  current = n;
+  updateUI();
+}
+
+function next() { goTo(current + 1); }
+function prev() { goTo(current - 1); }
+
+function updateUI() {
+  document.getElementById('progressBar').style.width = (current / TOTAL * 100) + '%';
+  document.getElementById('slideNumber').textContent =
+    String(current).padStart(2, '0') + ' / ' + String(TOTAL).padStart(2, '0');
+  document.getElementById('navCounter').textContent = current + ' / ' + TOTAL;
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); next(); }
+  if (e.key === 'ArrowLeft') { e.preventDefault(); prev(); }
+});
+
+// Touch support
+let touchStartX = 0;
+document.addEventListener('touchstart', e => { touchStartX = e.touches[0].clientX; });
+document.addEventListener('touchend', e => {
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  if (Math.abs(dx) > 50) { dx < 0 ? next() : prev(); }
+});
+
+updateUI();
+</script>
+</body>
+</html>
